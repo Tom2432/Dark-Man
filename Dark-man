@@ -1,0 +1,534 @@
+// ==UserScript==
+// @name         Dark Man
+// @match        https://*/*
+// @grant        none
+// @version      1.0
+// @author       LEE PAL
+// @description  Adds a site-wide dark mode, removes elements by selectors, replaces fonts & base font size, and provides a floating settings panel. Choices persist in localStorage.
+// ==/UserScript==
+
+/*
+  Universal UI Customizer
+  - Plain JavaScript (IIFE)
+  - Modular functions
+  - Configurable booleans/arrays at top
+  - Console.log on each setting change
+*/
+
+(function () {
+  'use strict';
+
+  /***************************************************************************
+   * -------------------------- CONFIGURABLE BLOCK -------------------------- *
+   * Edit variables below to change behavior. These are intentionally top-level
+   * and clearly named so you can change them without scanning the whole file.
+   ***************************************************************************/
+
+  // Default dark mode state (if localStorage hasn't been set yet)
+  const DEFAULT_DARK_MODE = false;
+
+  // List of CSS selectors to remove from pages (array of strings).
+  // Examples: '.ad-banner', '#subscribe-popup', 'div.popup, .cookie-consent'
+  const REMOVE_SELECTORS = [
+    '.ad-banner',
+    '.subscribe-popup',
+    '.cookie-consent',
+    // Add more selectors here
+  ];
+
+  // Font replacement settings
+  const BASE_FONT_FAMILY = "'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial";
+  const MONOSPACE_FONT_FAMILY = "'Fira Code', 'SFMono-Regular', Menlo, Monaco, monospace";
+
+  // Base font size in px (applies to the root html element)
+  const BASE_FONT_SIZE_PX = 16;
+
+  // Toggle whether the script automatically runs selector removals on page load
+  const AUTO_RUN_REMOVALS = true;
+
+  // LocalStorage keys
+  const LS_KEYS = {
+    DARK_MODE: 'tm_ui_customizer_dark_mode',
+  };
+
+  /***************************************************************************
+   * ------------------------------ MODULE CODE ----------------------------- *
+   ***************************************************************************/
+
+  // Style element IDs for injection (so we can easily update/remove)
+  const STYLE_IDS = {
+    DARK_MODE: 'tm-ui-customizer-dark-style',
+    FONT: 'tm-ui-customizer-font-style',
+    PANEL: 'tm-ui-customizer-panel-style'
+  };
+
+  /**
+   * Log helper - adds a consistent prefix for console messages.
+   * @param {string} msg
+   */
+  const log = (msg) => {
+    // Use a single prefix so users can filter logs easily.
+    console.log('[TM-UI-Customizer]', msg);
+  };
+
+  /**
+   * Read dark mode value from localStorage, falling back to default.
+   * @returns {boolean}
+   */
+  const readDarkModeFromStorage = () => {
+    try {
+      const raw = localStorage.getItem(LS_KEYS.DARK_MODE);
+      if (raw === null) {
+        return DEFAULT_DARK_MODE;
+      }
+      // stored as 'true' or 'false'
+      return raw === 'true';
+    } catch (e) {
+      // localStorage might be blocked; fallback to default
+      log('Could not read dark mode from localStorage, using default.');
+      return DEFAULT_DARK_MODE;
+    }
+  };
+
+  /**
+   * Save dark mode setting to localStorage.
+   * @param {boolean} value
+   */
+  const saveDarkModeToStorage = (value) => {
+    try {
+      localStorage.setItem(LS_KEYS.DARK_MODE, String(value));
+      log(`Dark mode set to ${value} (persisted).`);
+    } catch (e) {
+      log('Could not persist dark mode to localStorage.');
+    }
+  };
+
+  /**
+   * Apply dark mode by toggling a class on <html> and injecting style rules.
+   * Keeps style idempotent by removing previous style element if present.
+   * @param {boolean} enable
+   */
+  const applyDarkMode = (enable) => {
+    // Ensure style element removed/created cleanly
+    const existing = document.getElementById(STYLE_IDS.DARK_MODE);
+    if (existing) {
+      existing.remove();
+    }
+
+    if (!enable) {
+      // Remove class and exit
+      document.documentElement.classList.remove('tm-dark-mode');
+      log('Dark mode disabled (styles removed).');
+      return;
+    }
+
+    // Add a class for easier debugging / external styling if needed
+    document.documentElement.classList.add('tm-dark-mode');
+
+    // Create CSS rules for dark mode. These are intentionally conservative
+    // to avoid breaking complex sites. They set defaults for background/color
+    // while preserving site-specific accents when possible.
+    const css = `
+/* Tampermonkey UI Customizer - Dark Mode */
+html.tm-dark-mode, html.tm-dark-mode body {
+  background-color: #0e0f10 !important;
+  color: #e6eef6 !important;
+  transition: background-color 160ms linear, color 160ms linear;
+}
+
+/* Make most text elements inherit the color we set */
+html.tm-dark-mode body,
+html.tm-dark-mode body * {
+  color: inherit !important;
+  background-color: transparent !important;
+  border-color: rgba(255,255,255,0.08) !important;
+}
+
+/* Links should still be visible */
+html.tm-dark-mode a {
+  color: #7fb7ff !important;
+}
+
+/* Forms: make inputs legible */
+html.tm-dark-mode input,
+html.tm-dark-mode textarea,
+html.tm-dark-mode select,
+html.tm-dark-mode button {
+  background-color: rgba(255,255,255,0.03) !important;
+  color: inherit !important;
+  border-color: rgba(255,255,255,0.08) !important;
+}
+
+/* Avoid inverting images or media; keep them as-is */
+html.tm-dark-mode img,
+html.tm-dark-mode video,
+html.tm-dark-mode picture {
+  filter: none !important;
+}
+
+/* Keep computed backgrounds for important UI elements from becoming fully transparent */
+html.tm-dark-mode [style*="background"] {
+  background-blend-mode: normal !important;
+}
+`;
+    const styleEl = document.createElement('style');
+    styleEl.id = STYLE_IDS.DARK_MODE;
+    styleEl.textContent = css;
+    document.head.appendChild(styleEl);
+    log('Dark mode enabled (styles injected).');
+  };
+
+  /**
+   * Apply font family and base font size by injecting a style element.
+   * Overwrites any previous font style element from this script.
+   * This respects users' choice of fonts and aims for broad coverage.
+   */
+  const applyFontSettings = () => {
+    // Remove previous font style if present
+    const existing = document.getElementById(STYLE_IDS.FONT);
+    if (existing) {
+      existing.remove();
+    }
+
+    const css = `
+/* Tampermonkey UI Customizer - Font & Base Size */
+html {
+  font-family: ${BASE_FONT_FAMILY} !important;
+  font-size: ${Number(BASE_FONT_SIZE_PX)}px !important;
+  -webkit-font-smoothing: antialiased !important;
+  -moz-osx-font-smoothing: grayscale !important;
+}
+
+/* Monospace override for code blocks and preformatted text */
+code, kbd, pre, samp, tt {
+  font-family: ${MONOSPACE_FONT_FAMILY} !important;
+}
+
+/* Make small text scale reasonably */
+small { font-size: 0.9em !important; }
+`;
+
+    const styleEl = document.createElement('style');
+    styleEl.id = STYLE_IDS.FONT;
+    styleEl.textContent = css;
+    document.head.appendChild(styleEl);
+    log(`Font settings applied: base='${BASE_FONT_FAMILY}', mono='${MONOSPACE_FONT_FAMILY}', size=${BASE_FONT_SIZE_PX}px.`);
+  };
+
+  /**
+   * Remove elements matching selectors in REMOVE_SELECTORS.
+   * This operation is idempotent: already removed elements are ignored.
+   * Logs each removed element with its selector context.
+   */
+  const removeSelectors = () => {
+    if (!Array.isArray(REMOVE_SELECTORS) || REMOVE_SELECTORS.length === 0) {
+      log('No selectors configured for removal.');
+      return;
+    }
+
+    let totalRemoved = 0;
+    REMOVE_SELECTORS.forEach((selector) => {
+      if (typeof selector !== 'string' || selector.trim() === '') {
+        return;
+      }
+
+      try {
+        const nodeList = document.querySelectorAll(selector);
+        if (!nodeList || nodeList.length === 0) {
+          log(`No elements found for selector: "${selector}"`);
+          return;
+        }
+
+        nodeList.forEach((node) => {
+          // Defensive: ensure node still in DOM
+          if (node && node.parentNode) {
+            node.parentNode.removeChild(node);
+            totalRemoved += 1;
+            log(`Removed element matching "${selector}" -> <${(node.tagName || '').toLowerCase()}>`);
+          }
+        });
+      } catch (e) {
+        // If a selector is invalid, querySelectorAll will throw. Catch and log.
+        log(`Invalid selector "${selector}" — skipping. Error: ${e && e.message}`);
+      }
+    });
+
+    log(`Selector removal complete. Total elements removed: ${totalRemoved}`);
+  };
+
+  /**
+   * Create a small floating settings panel added to the page.
+   * Panel contains:
+   *  - A checkbox to toggle dark mode (updates immediately and persists)
+   *  - A button to re-run selector removals
+   *  - A small info area showing current font & base size (read-only)
+   */
+  const createSettingsPanel = () => {
+    // Avoid creating multiple panels
+    if (document.getElementById('tm-ui-customizer-panel')) {
+      return;
+    }
+
+    // Basic panel styles (kept minimal)
+    const panelCss = `
+#tm-ui-customizer-panel {
+  all: initial;
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  width: 220px;
+  z-index: 2147483647; /* max z-index to ensure visible */
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Arial;
+  background: rgba(24,24,24,0.86);
+  color: #e6eef6;
+  border-radius: 10px;
+  box-shadow: 0 6px 22px rgba(0,0,0,0.55);
+  padding: 10px;
+  font-size: 13px;
+  line-height: 1.2;
+  backdrop-filter: blur(6px);
+}
+
+#tm-ui-customizer-panel h4 {
+  margin: 0 0 8px 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.tm-ui-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.tm-ui-row small {
+  display: block;
+  font-size: 11px;
+  opacity: 0.9;
+}
+
+#tm-ui-customizer-panel button {
+  display: inline-block;
+  padding: 6px 8px;
+  font-size: 13px;
+  border-radius: 6px;
+  border: none;
+  cursor: pointer;
+  background: rgba(127,183,255,0.12);
+  color: #7fb7ff;
+}
+
+#tm-ui-customizer-panel label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+/* Small footer for quick-close */
+#tm-ui-customizer-panel .tm-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+#tm-ui-customizer-panel .tm-close {
+  background: transparent;
+  color: #cbd6e8;
+}
+`;
+
+    const styleEl = document.createElement('style');
+    styleEl.id = STYLE_IDS.PANEL;
+    styleEl.textContent = panelCss;
+    document.head.appendChild(styleEl);
+
+    // Build HTML
+    const panel = document.createElement('div');
+    panel.id = 'tm-ui-customizer-panel';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', 'UI Customizer Settings');
+
+    // Header
+    const header = document.createElement('h4');
+    header.textContent = 'UI Customizer';
+    panel.appendChild(header);
+
+    // Dark mode toggle row
+    const darkRow = document.createElement('div');
+    darkRow.className = 'tm-ui-row';
+    const darkLabel = document.createElement('label');
+    darkLabel.setAttribute('for', 'tm-dark-toggle');
+    const darkCheckbox = document.createElement('input');
+    darkCheckbox.type = 'checkbox';
+    darkCheckbox.id = 'tm-dark-toggle';
+    darkCheckbox.style.cursor = 'pointer';
+    // Set initial state from storage
+    darkCheckbox.checked = readDarkModeFromStorage();
+    darkLabel.appendChild(darkCheckbox);
+    const darkText = document.createElement('span');
+    darkText.textContent = 'Dark Mode';
+    darkLabel.appendChild(darkText);
+    darkRow.appendChild(darkLabel);
+
+    // Run removals button
+    const runButton = document.createElement('button');
+    runButton.type = 'button';
+    runButton.id = 'tm-run-removals';
+    runButton.textContent = 'Run Removals';
+    darkRow.appendChild(runButton);
+
+    panel.appendChild(darkRow);
+
+    // Font info row (read-only display)
+    const fontRow = document.createElement('div');
+    fontRow.className = 'tm-ui-row';
+    const fontInfo = document.createElement('div');
+    const fontFamilyInfo = document.createElement('small');
+    fontFamilyInfo.textContent = `Font: ${BASE_FONT_FAMILY}`;
+    const baseSizeInfo = document.createElement('small');
+    baseSizeInfo.textContent = `Base size: ${BASE_FONT_SIZE_PX}px`;
+    fontInfo.appendChild(fontFamilyInfo);
+    fontInfo.appendChild(baseSizeInfo);
+    fontRow.appendChild(fontInfo);
+    panel.appendChild(fontRow);
+
+    // Footer with close and quick apply
+    const footer = document.createElement('div');
+    footer.className = 'tm-footer';
+
+    const applyBtn = document.createElement('button');
+    applyBtn.textContent = 'Apply Fonts';
+    applyBtn.addEventListener('click', () => {
+      applyFontSettings();
+      log('Apply Fonts button clicked (manual).');
+    });
+
+    const closeBtn = document.createElement('button');
+    closeBtn.className = 'tm-close';
+    closeBtn.textContent = '✕';
+    closeBtn.addEventListener('click', () => {
+      // Hide panel (not remove)
+      panel.style.display = 'none';
+      log('Settings panel closed (hidden).');
+    });
+
+    footer.appendChild(applyBtn);
+    footer.appendChild(closeBtn);
+    panel.appendChild(footer);
+
+    // Add event listeners
+    darkCheckbox.addEventListener('change', (evt) => {
+      const enabled = Boolean(evt.currentTarget.checked);
+      applyDarkMode(enabled);
+      saveDarkModeToStorage(enabled);
+      log(`Dark mode toggled via panel to ${enabled}.`);
+    });
+
+    runButton.addEventListener('click', () => {
+      removeSelectors();
+      log('Run Removals button clicked (manual).');
+    });
+
+    // Dragging support for the panel (user-friendly)
+    let isDragging = false;
+    let dragStartX = 0;
+    let dragStartY = 0;
+    panel.addEventListener('mousedown', (e) => {
+      // Only start drag if user clicks the header or empty space (not buttons)
+      if (e.target.tagName === 'BUTTON' || e.target.tagName === 'INPUT' || e.target.tagName === 'A') {
+        return;
+      }
+      isDragging = true;
+      dragStartX = e.clientX - panel.offsetLeft;
+      dragStartY = e.clientY - panel.offsetTop;
+      panel.style.transition = 'none';
+      e.preventDefault();
+    });
+
+    document.addEventListener('mousemove', (e) => {
+      if (!isDragging) {
+        return;
+      }
+      panel.style.left = `${e.clientX - dragStartX}px`;
+      panel.style.top = `${e.clientY - dragStartY}px`;
+      panel.style.right = 'auto';
+      panel.style.bottom = 'auto';
+      panel.style.position = 'fixed';
+      panel.style.cursor = 'grabbing';
+    });
+
+    document.addEventListener('mouseup', () => {
+      if (isDragging) {
+        isDragging = false;
+        panel.style.cursor = 'default';
+        panel.style.transition = '';
+      }
+    });
+
+    // Append to DOM
+    document.body.appendChild(panel);
+    log('Settings panel created and added to the page.');
+  };
+
+  /**
+   * Initialize - run on page load (or when injected).
+   * Applies font settings, dark mode from storage, and optionally runs removals.
+   * Also creates the floating settings panel.
+   */
+  const initialize = () => {
+    // Apply fonts immediately so UI reads correctly
+    applyFontSettings();
+
+    // Apply dark mode according to stored preference
+    const darkModeEnabled = readDarkModeFromStorage();
+    applyDarkMode(darkModeEnabled);
+
+    // Optionally run element removals automatically
+    if (AUTO_RUN_REMOVALS) {
+      // Delay slightly to allow dynamic content to render in many sites
+      // But keep delay short to avoid being asynchronous-heavy
+      setTimeout(() => {
+        removeSelectors();
+      }, 250);
+    }
+
+    // Create the floating settings panel
+    // Try to create after DOMContentLoaded to ensure body exists
+    if (document.body) {
+      createSettingsPanel();
+    } else {
+      document.addEventListener('DOMContentLoaded', () => {
+        createSettingsPanel();
+      });
+    }
+
+    log('UI Customizer initialized.');
+  };
+
+  // Run initialization now
+  initialize();
+
+  /***************************************************************************
+   * ------------------------ OPTIONAL: PUBLIC API -------------------------- *
+   * Expose a minimal API on window so power users can run from console:
+   * window.TM_UICustomizer.removeSelectors(); window.TM_UICustomizer.toggleDark(true);
+   ***************************************************************************/
+  try {
+    window.TM_UICustomizer = {
+      applyDarkMode,
+      applyFontSettings,
+      removeSelectors,
+      createSettingsPanel,
+      readDarkModeFromStorage,
+      saveDarkModeToStorage
+    };
+  } catch (e) {
+    // In case we can't attach to window (highly unlikely), skip gracefully.
+    log('Could not expose public API on window.');
+  }
+
+  /* End of userscript */
+})();
